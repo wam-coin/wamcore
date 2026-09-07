@@ -129,6 +129,24 @@ jobs:
         if: failure()
         run: bash scripts/ci_annotate_failure.sh build-step.log "cross-compiling for Windows"
 
+      # clang, here rather than in the macOS job.
+      #
+      # The macOS build failed today on a clang/GCC disagreement in our own
+      # source -- two RPCResult overloads both fitting four arguments, so ""
+      # was a candidate for a bool. GCC chooses silently; clang refuses. Every
+      # binary this project has produced came from GCC, which is why it
+      # shipped.
+      #
+      # I put this check before the macOS build first, and it failed with
+      # exit 2 -- correctly. It needs a CONFIGURED tree, and a fresh runner
+      # has none: configure runs inside the build it was meant to precede.
+      # Here the tree has just been configured by the cross-build, clang is on
+      # the image, and the question -- does clang accept OUR sources -- has
+      # nothing to do with the target. Twenty seconds, on every push, with no
+      # macOS runner involved.
+      - name: Ask clang about our sources
+        run: bash scripts/test/test_clang.sh
+
       - name: The AVX-512 guard, on a PE file this time
         run: |
           # This is the reason check_isa_baseline.sh was changed today: its
@@ -160,7 +178,16 @@ jobs:
     name: Windows binary agrees with the chain
     needs: windows-cross
     runs-on: windows-latest
-    timeout-minutes: 90
+    # 180, and SYNC_TIMEOUT to match below.
+    #
+    # The first run of this failed after 30 minutes and 40 seconds -- which is
+    # the gate's own default of 1800 seconds, not a disagreement with the
+    # chain. A hosted runner has four slow vCPUs and RandomX verification is
+    # the whole cost of a sync: the same binary reached height 6029 in about
+    # ten minutes on a real desktop. Reported as it stood, "Windows binary
+    # agrees with the chain: failed" is a verdict on consensus delivered about
+    # a clock.
+    timeout-minutes: 180
     defaults:
       run:
         shell: bash
@@ -177,7 +204,7 @@ jobs:
         run: |
           set -o pipefail
           chmod +x bin/*.exe 2>/dev/null || true
-          bash scripts/test/test_platform_consensus.sh bin 2>&1 | tee gate.log
+          SYNC_TIMEOUT=9000 bash scripts/test/test_platform_consensus.sh bin 2>&1 | tee gate.log
 
       # The annotator was put on the build steps and not on this one, so the
       # job whose failure most needs reading said "Process completed with exit
@@ -225,14 +252,6 @@ jobs:
       - name: Fetch and patch Bitcoin Core
         run: bash scripts/fetch-upstream.sh
 
-      # Twenty seconds, before the twenty-minute build.
-      #
-      # The failure this job hit on 7 September was a clang/GCC disagreement in
-      # our own source, and it took a whole macOS build to surface it. clang is
-      # on the runner already, so ask it first and fail in the right place.
-      - name: Ask clang about our sources before building anything
-        run: bash scripts/test/test_clang.sh
-
       - name: Build for macOS
         run: |
           set -o pipefail
@@ -262,7 +281,7 @@ jobs:
       - name: Sync the test chain from genesis, on macOS
         run: |
           set -o pipefail
-          bash scripts/test/test_platform_consensus.sh "out/macos-$(uname -m)" 2>&1 | tee gate.log
+          SYNC_TIMEOUT=9000 bash scripts/test/test_platform_consensus.sh "out/macos-$(uname -m)" 2>&1 | tee gate.log
 
       - name: Say why it failed, where it can be read without a token
         if: failure()
